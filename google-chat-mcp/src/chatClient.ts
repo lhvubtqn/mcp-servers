@@ -54,24 +54,80 @@ function toChatMessage(m: chat_v1.Schema$Message): ChatMessage {
   };
 }
 
+/** Fetches a single message by its resource name, e.g. "spaces/AAAA/messages/BBBB.BBBB". */
+export async function getMessage(params: { messageName: string }): Promise<ChatMessage> {
+  const chat = await getChatClient();
+  const res = await chat.spaces.messages.get({ name: params.messageName });
+  return toChatMessage(res.data);
+}
+
 /**
- * Lists messages in a space, most recent last. Optionally restrict to a
- * single thread via `threadName` (e.g. "spaces/AAAA/threads/BBBB").
+ * The Chat API's `filter` param only supports strict `>` / `<` on createTime
+ * (no `>=`/`<=`), combined with a single `thread.name = ...` via `AND`.
+ * See: https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/list
+ *
+ * To make a boundary timestamp *inclusive*, nudge it 1ms outward before
+ * building the strict inequality.
+ */
+function shiftIso(iso: string, deltaMs: number): string {
+  return new Date(new Date(iso).getTime() + deltaMs).toISOString();
+}
+
+/**
+ * Lists messages in a space, ordered oldest to newest. Supports narrowing by:
+ * - `threadName`: restrict to one thread
+ * - `startTime`/`endTime`: an inclusive createTime range (RFC-3339/ISO 8601 strings)
+ * - `afterMessageName`/`beforeMessageName`: resource names of boundary messages
+ *   (e.g. "spaces/AAAA/messages/BBBB.BBBB") — their own createTime is looked up
+ *   first via `getMessage` and used as an inclusive start/end bound. This lets
+ *   callers say "everything from message A to message B" without knowing
+ *   timestamps up front. If both a message-based bound and an explicit
+ *   startTime/endTime are given for the same side, the message-based bound wins.
  */
 export async function listMessages(params: {
   spaceName: string;
   pageSize?: number;
   maxMessages?: number;
   threadName?: string;
+  startTime?: string;
+  endTime?: string;
+  afterMessageName?: string;
+  beforeMessageName?: string;
 }): Promise<ChatMessage[]> {
   const chat = await getChatClient();
   const messages: ChatMessage[] = [];
   let pageToken: string | undefined;
   const maxMessages = params.maxMessages ?? 200;
 
+  let startTime = params.startTime;
+  let endTime = params.endTime;
+
+  if (params.afterMessageName) {
+    const boundary = await getMessage({ messageName: params.afterMessageName });
+    if (!boundary.createTime) {
+      throw new Error(`Could not resolve createTime for afterMessageName=${params.afterMessageName}`);
+    }
+    startTime = boundary.createTime;
+  }
+  if (params.beforeMessageName) {
+    const boundary = await getMessage({ messageName: params.beforeMessageName });
+    if (!boundary.createTime) {
+      throw new Error(`Could not resolve createTime for beforeMessageName=${params.beforeMessageName}`);
+    }
+    endTime = boundary.createTime;
+  }
+
   const filterParts: string[] = [];
   if (params.threadName) {
-    filterParts.push(`thread.name = "${params.threadName}"`);
+    filterParts.push(`thread.name = ${params.threadName}`);
+  }
+  if (startTime) {
+    // -1ms so the boundary message itself (createTime == startTime) is included.
+    filterParts.push(`createTime > "${shiftIso(startTime, -1)}"`);
+  }
+  if (endTime) {
+    // +1ms so the boundary message itself (createTime == endTime) is included.
+    filterParts.push(`createTime < "${shiftIso(endTime, 1)}"`);
   }
 
   do {
@@ -97,10 +153,18 @@ export async function getThread(params: {
   spaceName: string;
   threadName: string;
   maxMessages?: number;
+  startTime?: string;
+  endTime?: string;
+  afterMessageName?: string;
+  beforeMessageName?: string;
 }): Promise<ChatMessage[]> {
   return listMessages({
     spaceName: params.spaceName,
     threadName: params.threadName,
     maxMessages: params.maxMessages,
+    startTime: params.startTime,
+    endTime: params.endTime,
+    afterMessageName: params.afterMessageName,
+    beforeMessageName: params.beforeMessageName,
   });
 }

@@ -6,36 +6,90 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { listSpaces, listMessages, getThread } from "./chatClient.js";
+import { listSpaces, listMessages, getThread, getMessage } from "./chatClient.js";
 
 const server = new Server(
-  { name: "google-chat-mcp", version: "0.1.0" },
+  { name: "google-chat-mcp", version: "0.2.0" },
   { capabilities: { tools: {} } }
 );
+
+const GMAIL_URL_TIP =
+  "TIP: a Gmail Chat webapp URL like https://mail.google.com/mail/u/0/#chat/dm/uNdG_CAAAAE or " +
+  "https://mail.google.com/chat/u/0/#chat/space/AAAAxxxxx encodes the Chat API space ID directly in the " +
+  "URL fragment after 'dm/' or 'space/' — it maps 1:1 to the resource name 'spaces/<that-id>' " +
+  "(e.g. 'spaces/uNdG_CAAAAE'). No list_spaces lookup is needed if you already have that URL.";
 
 const ListSpacesInput = z.object({
   filter: z
     .string()
     .optional()
     .describe(
-      'Optional Chat API filter, e.g. spaceType = "SPACE" or displayName like a substring search performed client-side is not supported by the API directly.'
+      'Optional Chat API filter, e.g. spaceType = "SPACE" or spaceType = "DIRECT_MESSAGE". ' +
+        "Substring search on displayName is not supported server-side; fetch and filter client-side instead."
     ),
   pageSize: z.number().int().min(1).max(1000).optional(),
 });
 
+const TimeAndBoundaryFields = {
+  startTime: z
+    .string()
+    .optional()
+    .describe(
+      "Inclusive lower bound on message createTime, as an RFC-3339/ISO 8601 timestamp " +
+        '(e.g. "2026-07-01T00:00:00Z"). Use together with endTime to summarize a time window.'
+    ),
+  endTime: z
+    .string()
+    .optional()
+    .describe(
+      "Inclusive upper bound on message createTime, as an RFC-3339/ISO 8601 timestamp " +
+        '(e.g. "2026-07-10T00:00:00Z").'
+    ),
+  afterMessageName: z
+    .string()
+    .optional()
+    .describe(
+      "Resource name of a boundary message, e.g. 'spaces/AAAA1234/messages/BBBB.BBBB'. Its createTime is " +
+        "looked up automatically and used as an inclusive start bound — use this to say 'summarize from this " +
+        "message onward' without knowing its timestamp. Overrides startTime if both are given."
+    ),
+  beforeMessageName: z
+    .string()
+    .optional()
+    .describe(
+      "Resource name of a boundary message, e.g. 'spaces/AAAA1234/messages/CCCC.CCCC'. Its createTime is " +
+        "looked up automatically and used as an inclusive end bound — use this to say 'summarize up to this " +
+        "message' without knowing its timestamp. Overrides endTime if both are given. Combine with " +
+        "afterMessageName to summarize everything between two specific messages."
+    ),
+};
+
 const ListMessagesInput = z.object({
-  spaceName: z.string().describe('Space resource name, e.g. "spaces/AAAA1234"'),
+  spaceName: z.string().describe('Space resource name, e.g. "spaces/AAAA1234". ' + GMAIL_URL_TIP),
   threadName: z
     .string()
     .optional()
     .describe('Restrict to one thread, e.g. "spaces/AAAA1234/threads/BBBB5678"'),
   maxMessages: z.number().int().min(1).max(2000).optional(),
+  ...TimeAndBoundaryFields,
 });
 
 const GetThreadInput = z.object({
-  spaceName: z.string().describe('Space resource name, e.g. "spaces/AAAA1234"'),
+  spaceName: z.string().describe('Space resource name, e.g. "spaces/AAAA1234". ' + GMAIL_URL_TIP),
   threadName: z.string().describe('Thread resource name, e.g. "spaces/AAAA1234/threads/BBBB5678"'),
   maxMessages: z.number().int().min(1).max(2000).optional(),
+  ...TimeAndBoundaryFields,
+});
+
+const GetMessageInput = z.object({
+  messageName: z
+    .string()
+    .describe(
+      "Full message resource name, e.g. 'spaces/AAAA1234/messages/BBBB.BBBB'. Use this to resolve a " +
+        "single message's createTime/sender/text — most commonly as a first step before calling " +
+        "list_messages/get_thread with startTime/endTime derived from it, though passing " +
+        "afterMessageName/beforeMessageName directly to those tools does this resolution automatically."
+    ),
 });
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -43,12 +97,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "list_spaces",
       description:
-        "List Google Chat spaces (rooms and DMs) visible to the authenticated user. Use this to find a space's resource name before listing messages. " +
-        "TIP: a Gmail Chat webapp URL like https://mail.google.com/mail/u/0/#chat/dm/uNdG_CAAAAE " +
-        "or https://mail.google.com/chat/u/0/#chat/space/AAAAxxxxx encodes the Chat API space ID directly " +
-        "in the URL fragment after 'dm/' or 'space/' — it maps 1:1 to the resource name 'spaces/<that-id>' " +
-        "(e.g. 'spaces/uNdG_CAAAAE'). No separate lookup is needed; you can pass that ID straight to " +
-        "list_messages/get_thread as spaceName. Use list_spaces only when you don't already have the ID from a URL.",
+        "List Google Chat spaces (rooms and DMs) visible to the authenticated user. Use this to find a space's " +
+        "resource name before listing messages. " +
+        GMAIL_URL_TIP +
+        " Use list_spaces only when you don't already have the ID from a URL.",
       inputSchema: {
         type: "object",
         properties: {
@@ -60,15 +112,26 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "list_messages",
       description:
-        "List messages in a Google Chat space, ordered oldest to newest. Optionally restrict to a single thread. Use this to fetch conversation content for summarization. " +
-        "spaceName accepts 'spaces/<id>' where <id> is exactly the fragment found in a Gmail Chat URL after 'dm/' or 'space/' " +
-        "(e.g. URL '.../#chat/dm/uNdG_CAAAAE' -> spaceName 'spaces/uNdG_CAAAAE') — no need to call list_spaces first if you already have that URL.",
+        "List messages in a Google Chat space, ordered oldest to newest. Use this to fetch conversation content " +
+        "for summarization. Supports narrowing the result set in three mutually-combinable ways:\n" +
+        "1. threadName — restrict to a single thread.\n" +
+        "2. startTime/endTime — an inclusive createTime range (RFC-3339 timestamps), e.g. " +
+        "'summarize messages from 2026-07-01T00:00:00Z to 2026-07-10T00:00:00Z'.\n" +
+        "3. afterMessageName/beforeMessageName — resource names of boundary messages (e.g. copied from a " +
+        "prior list_messages/get_thread result, or resolved via get_message). Their timestamps are looked " +
+        "up automatically and used as inclusive bounds, so you can say 'summarize everything from message A " +
+        "to message B' without knowing timestamps up front.\n" +
+        GMAIL_URL_TIP,
       inputSchema: {
         type: "object",
         properties: {
           spaceName: { type: "string" },
           threadName: { type: "string" },
           maxMessages: { type: "number" },
+          startTime: { type: "string" },
+          endTime: { type: "string" },
+          afterMessageName: { type: "string" },
+          beforeMessageName: { type: "string" },
         },
         required: ["spaceName"],
       },
@@ -76,16 +139,37 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "get_thread",
       description:
-        "Fetch all messages belonging to a single Google Chat thread within a space, ordered oldest to newest. Ideal for summarizing one conversation thread. " +
-        "spaceName accepts 'spaces/<id>' where <id> is exactly the fragment found in a Gmail Chat URL after 'dm/' or 'space/'.",
+        "Fetch all messages belonging to a single Google Chat thread within a space, ordered oldest to newest. " +
+        "Ideal for summarizing one conversation thread. Also accepts startTime/endTime or " +
+        "afterMessageName/beforeMessageName (same semantics as list_messages) to narrow to a portion of a long thread. " +
+        GMAIL_URL_TIP,
       inputSchema: {
         type: "object",
         properties: {
           spaceName: { type: "string" },
           threadName: { type: "string" },
           maxMessages: { type: "number" },
+          startTime: { type: "string" },
+          endTime: { type: "string" },
+          afterMessageName: { type: "string" },
+          beforeMessageName: { type: "string" },
         },
         required: ["spaceName", "threadName"],
+      },
+    },
+    {
+      name: "get_message",
+      description:
+        "Fetch a single Google Chat message by its resource name and return its sender, createTime, and text. " +
+        "Useful for resolving what a message URL/ID actually says, or for manually inspecting a boundary " +
+        "message's timestamp (though list_messages/get_thread can do this resolution for you automatically " +
+        "via their afterMessageName/beforeMessageName params).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          messageName: { type: "string" },
+        },
+        required: ["messageName"],
       },
     },
   ],
@@ -111,6 +195,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const input = GetThreadInput.parse(args ?? {});
       const messages = await getThread(input);
       return { content: [{ type: "text", text: JSON.stringify(messages, null, 2) }] };
+    }
+
+    if (name === "get_message") {
+      const input = GetMessageInput.parse(args ?? {});
+      const message = await getMessage(input);
+      return { content: [{ type: "text", text: JSON.stringify(message, null, 2) }] };
     }
 
     return {
