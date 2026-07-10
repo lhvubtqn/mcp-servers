@@ -1,0 +1,26 @@
+{
+  "name": "google-chat-mcp",
+  "version": "0.1.0",
+  "description": "Read-only MCP server for Google Chat: list spaces, list messages, read threads (acts as the authenticated user).",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "google-chat-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "start": "node dist/index.js",
+    "dev": "tsc -p . && node dist/index.js",
+    "auth": "tsc -p . && node dist/authorize.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "google-auth-library": "^9.14.2",
+    "googleapis": "^144.0.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "@types/node": "^22.10.2"
+  }
+}
