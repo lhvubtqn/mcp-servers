@@ -19,6 +19,16 @@ const GMAIL_URL_TIP =
   "URL fragment after 'dm/' or 'space/' — it maps 1:1 to the resource name 'spaces/<that-id>' " +
   "(e.g. 'spaces/uNdG_CAAAAE'). No list_spaces lookup is needed if you already have that URL.";
 
+const CHAT_ROOM_URL_TIP =
+  "TIP: a chat.google.com room/message URL of the form " +
+  "https://chat.google.com/room/<spaceId>/<threadId>/<messageId>?cls=10 (e.g. " +
+  "https://chat.google.com/room/AAAAHa9lKmQ/mhE_OQKrSR8/mhE_OQKrSR8?cls=10) decodes directly, verified " +
+  "against the live API, as: spaceName = 'spaces/<spaceId>' and messageName = " +
+  "'spaces/<spaceId>/messages/<threadId>.<messageId>' (the two path segments after the space ID become the " +
+  "dot-joined message ID suffix — when they're identical, as in the example, the message is the first/root " +
+  "message of its thread). No list_spaces/list_messages lookup is needed if you already have this URL; " +
+  "pass the derived messageName straight to get_message or as afterMessageName/beforeMessageName.";
+
 const ListSpacesInput = z.object({
   filter: z
     .string()
@@ -51,7 +61,8 @@ const TimeAndBoundaryFields = {
     .describe(
       "Resource name of a boundary message, e.g. 'spaces/AAAA1234/messages/BBBB.BBBB'. Its createTime is " +
         "looked up automatically and used as an inclusive start bound — use this to say 'summarize from this " +
-        "message onward' without knowing its timestamp. Overrides startTime if both are given."
+        "message onward' without knowing its timestamp. Overrides startTime if both are given. " +
+        CHAT_ROOM_URL_TIP
     ),
   beforeMessageName: z
     .string()
@@ -60,7 +71,8 @@ const TimeAndBoundaryFields = {
       "Resource name of a boundary message, e.g. 'spaces/AAAA1234/messages/CCCC.CCCC'. Its createTime is " +
         "looked up automatically and used as an inclusive end bound — use this to say 'summarize up to this " +
         "message' without knowing its timestamp. Overrides endTime if both are given. Combine with " +
-        "afterMessageName to summarize everything between two specific messages."
+        "afterMessageName to summarize everything between two specific messages. " +
+        CHAT_ROOM_URL_TIP
     ),
 };
 
@@ -88,7 +100,8 @@ const GetMessageInput = z.object({
       "Full message resource name, e.g. 'spaces/AAAA1234/messages/BBBB.BBBB'. Use this to resolve a " +
         "single message's createTime/sender/text — most commonly as a first step before calling " +
         "list_messages/get_thread with startTime/endTime derived from it, though passing " +
-        "afterMessageName/beforeMessageName directly to those tools does this resolution automatically."
+        "afterMessageName/beforeMessageName directly to those tools does this resolution automatically. " +
+        CHAT_ROOM_URL_TIP
     ),
 });
 
@@ -121,7 +134,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         "prior list_messages/get_thread result, or resolved via get_message). Their timestamps are looked " +
         "up automatically and used as inclusive bounds, so you can say 'summarize everything from message A " +
         "to message B' without knowing timestamps up front.\n" +
-        GMAIL_URL_TIP,
+        GMAIL_URL_TIP +
+        " " +
+        CHAT_ROOM_URL_TIP,
       inputSchema: {
         type: "object",
         properties: {
@@ -142,7 +157,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         "Fetch all messages belonging to a single Google Chat thread within a space, ordered oldest to newest. " +
         "Ideal for summarizing one conversation thread. Also accepts startTime/endTime or " +
         "afterMessageName/beforeMessageName (same semantics as list_messages) to narrow to a portion of a long thread. " +
-        GMAIL_URL_TIP,
+        GMAIL_URL_TIP +
+        " " +
+        CHAT_ROOM_URL_TIP,
       inputSchema: {
         type: "object",
         properties: {
@@ -163,7 +180,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         "Fetch a single Google Chat message by its resource name and return its sender, createTime, and text. " +
         "Useful for resolving what a message URL/ID actually says, or for manually inspecting a boundary " +
         "message's timestamp (though list_messages/get_thread can do this resolution for you automatically " +
-        "via their afterMessageName/beforeMessageName params).",
+        "via their afterMessageName/beforeMessageName params). " +
+        CHAT_ROOM_URL_TIP,
       inputSchema: {
         type: "object",
         properties: {

@@ -94,5 +94,16 @@ e.g.:
   no `list_spaces` lookup is required, just pass it straight to
   `list_messages`/`get_thread` as `spaceName`. This is documented in the
   tool descriptions themselves so an agent doesn't need to guess.
+- **chat.google.com room/message URL shortcut (verified):** a URL of the
+  form `https://chat.google.com/room/<spaceId>/<threadId>/<messageId>?cls=10`
+  (e.g. `https://chat.google.com/room/AAAAHa9lKmQ/mhE_OQKrSR8/mhE_OQKrSR8?cls=10`)
+  decodes as `spaceName = 'spaces/<spaceId>'` and
+  `messageName = 'spaces/<spaceId>/messages/<threadId>.<messageId>'` — the
+  two path segments after the space ID become the dot-joined message ID
+  suffix. When `threadId == messageId` (as in the example), it's the
+  first/root message of its thread. Pass the derived `messageName` straight
+  to `get_message` or as `afterMessageName`/`beforeMessageName` — no
+  `list_spaces`/`list_messages` lookup is needed. Also documented in the
+  tool descriptions.
 - Rate limits and org policies (Workspace admin restrictions on OAuth apps)
   apply as normal.
