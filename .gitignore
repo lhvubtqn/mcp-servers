@@ -1,0 +1,3 @@
+# SSH deploy keys — never commit
+deploy_key
+deploy_key.pub
